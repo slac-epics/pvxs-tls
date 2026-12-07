@@ -1324,12 +1324,11 @@ SSLError::SSLError(const std::string &msg)
 SSLError::~SSLError() = default;
 
 namespace {
-// Year-first form for display, matching how PVACMS renders dates.
 std::string showCertDate(std::time_t t) {
     const std::tm* tm = std::gmtime(&t);
     if (!tm) return "PERMANENTLY VALID";
     char buf[32];
-    if (std::strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S UTC", tm)) return buf;
+    if (std::strftime(buf, sizeof(buf), CERT_TIME_FORMAT, tm)) return buf;
     return "";
 }
 }  // namespace
