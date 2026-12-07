@@ -6,3 +6,5 @@ bin
 lib
 cfg
 .DS_Store
+# Git history; build_docker.sh passes the commit identifier in as VCS_VERSION.
+.git
