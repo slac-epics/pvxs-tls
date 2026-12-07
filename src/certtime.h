@@ -22,9 +22,8 @@
 
 #include "ownedptr.h"
 
-// Format of the CertDate human-readable string. Not the wire format for PVACMS
-// status dates: those are informational and pvxs no longer parses them.
-#define CERT_TIME_FORMAT "%a %b %d %H:%M:%S %Y UTC"
+// Format of the CertDate human-readable string, the same layout PVACMS writes.
+#define CERT_TIME_FORMAT "%Y-%m-%d %H:%M:%S UTC"
 
 namespace pvxs {
 namespace certs {
