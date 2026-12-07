@@ -6,12 +6,57 @@ import re
 from glob import glob
 
 from distutils import log
-from distutils.errors import CompileError
+from subprocess import CalledProcessError
+
+
+def _compile_error_types():
+    """Returns every class that setuptools raises when a probe program does not compile."""
+    types = []
+    for module, name in (('setuptools._distutils.compilers.C.errors', 'CompileError'),
+                         ('setuptools._distutils.errors', 'CompileError'),
+                         ('distutils.errors', 'CompileError')):
+        try:
+            types.append(getattr(__import__(module, fromlist=[name]), name))
+        except (ImportError, AttributeError):
+            pass
+    types.append(CalledProcessError)
+    return tuple(types)
+
+
+CompileError = _compile_error_types()
 from setuptools import Command, Distribution
 from setuptools_dso import DSO, Extension, setup, build_dso, ProbeToolchain
 from epicscorelibs.config import get_config_var
 import epicscorelibs.path
 import epicscorelibs.version
+
+class Probe(ProbeToolchain):
+    """Presence checks return False when the probe does not compile; `sizeof` still raises."""
+
+    def try_compile(self, *args, **kws):
+        try:
+            return ProbeToolchain.try_compile(self, *args, **kws)
+        except CompileError:
+            return False
+
+    def check_include(self, *args, **kws):
+        try:
+            return ProbeToolchain.check_include(self, *args, **kws)
+        except CompileError:
+            return False
+
+    def check_symbol(self, *args, **kws):
+        try:
+            return ProbeToolchain.check_symbol(self, *args, **kws)
+        except CompileError:
+            return False
+
+    def check_member(self, *args, **kws):
+        try:
+            return ProbeToolchain.check_member(self, *args, **kws)
+        except CompileError:
+            return False
+
 
 def pvxsversion():
     with open(os.path.join('configure', 'CONFIG_PVXS_VERSION'), 'r') as F:
@@ -138,24 +183,14 @@ class Expand(Command):
             'EVENT__HAVE_MBEDTLS':None,
         }
 
-        probe = ProbeToolchain()
+        probe = Probe()
 
         with open('configure/probe-openssl.c', 'r') as F:
-            probe_openssl = F.read()
-        # A probe that does not compile is the answer, not an error: it means the headers are
-        # not there and the build goes on without transport security. Whether the failure comes
-        # back as False or as an exception depends on which setuptools is installed, since the
-        # class it raises has moved between releases, so both are treated the same way here.
-        try:
-            have_openssl = bool(probe.try_compile(probe_openssl))
-        except Exception as e:
-            log.info('OpenSSL probe did not compile: %s', e)
-            have_openssl = False
-        if have_openssl:
-            DEFS['EVENT__HAVE_OPENSSL'] = '1'
-            log.info('Enable OpenSSL Support')
-        else:
-            log.info('No OpenSSL Support')
+            if probe.try_compile(F.read()):
+                DEFS['EVENT__HAVE_OPENSSL'] = '1'
+                log.info('Enable OpenSSL Support')
+            else:
+                log.info('No OpenSSL Support')
 
         DEFS.update(pvxsversion) # PVXS_*_VERSION
         DEFS.update(eventversion) # EVENT*VERSION
@@ -627,7 +662,7 @@ def define_DSOS(self):
         "ioc/pvalink_lset.cpp",
     ]
 
-    probe = ProbeToolchain()
+    probe = Probe()
 
     cxx11_flags = []
     if probe.try_compile('int probefn() { auto x=1; return x; }',

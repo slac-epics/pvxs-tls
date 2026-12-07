@@ -412,12 +412,20 @@ void test_mcast_scope()
         SockAddr src, dest;
         recvfromx rx{sock.sock, buf, sizeof(buf), &src, &dest};
 
+        // Other processes can send to this port, so skip datagrams this test did not send.
         int ret = -1;
-        if(waitReadable(sock)) {
+        const auto expire(epicsTime::getCurrent() + 5.0);
+        while(true) {
+            const double remaining = expire - epicsTime::getCurrent();
+            if(remaining <= 0.0 || !waitReadable(sock, remaining)) {
+                ret = -1;
+                EVUTIL_SET_SOCKET_ERROR(SOCK_EWOULDBLOCK);
+                break;
+            }
             ret = rx.call();
-        } else {
-            ret = -1;
-            EVUTIL_SET_SOCKET_ERROR(SOCK_EWOULDBLOCK);
+            if(ret == int(msglen) && memcmp(buf, msg, msglen) == 0)
+                break;
+            testShow()<<" RX"<<idx<<" ignores "<<ret<<" bytes from "<<src;
         }
 
         if(expectrx) {
