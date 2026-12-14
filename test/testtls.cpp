@@ -989,18 +989,20 @@ bool stackHolds(const STACK_OF(X509)* certificates, const X509* wanted) {
  * @brief Signs a certificate status reply for a certificate, under the authority that issued it
  *
  * pvxs cannot mint one of these on its own, because the factory that does lives in
- * pvxs-cms, so the reply is built here straight from libcrypto.  It says the
- * certificate is good, from now until the usual status validity period is up.
+ * pvxs-cms, so the reply is built here straight from libcrypto.  It gives the
+ * certificate the OCSP status passed in, from now until the usual status validity
+ * period is up.
  */
-std::vector<uint8_t> signStatusReply(const Keychain& authority, const X509* subject) {
+std::vector<uint8_t> signStatusReply(const Keychain& authority, const X509* subject, const int ocsp_status = V_OCSP_CERTSTATUS_GOOD) {
     const ossl_ptr<OCSP_CERTID> cert_id(OCSP_cert_to_id(EVP_sha1(), subject, authority.cert.get()));
 
     const time_t now(time(nullptr));
     const ossl_ptr<ASN1_TIME> this_update(ASN1_TIME_set(nullptr, now));
     const ossl_ptr<ASN1_TIME> next_update(ASN1_TIME_set(nullptr, now + STATUS_VALID_FOR_SECS));
+    const auto revoked = ocsp_status == V_OCSP_CERTSTATUS_REVOKED;
 
     const ossl_ptr<OCSP_BASICRESP> basic_response(OCSP_BASICRESP_new());
-    if (!OCSP_basic_add1_status(basic_response.get(), cert_id.get(), V_OCSP_CERTSTATUS_GOOD, 0, nullptr, this_update.get(), next_update.get()))
+    if (!OCSP_basic_add1_status(basic_response.get(), cert_id.get(), ocsp_status, 0, revoked ? this_update.get() : nullptr, this_update.get(), next_update.get()))
         throw std::runtime_error("could not add a certificate status to the reply");
 
     // The signing certificate goes into the reply, which is where the verifier looks for it
@@ -1300,6 +1302,72 @@ void testStatusReplyUnderUnknownAuthorityRefused() {
     // The refusal has to come from verifying the signature against the store, not from the
     // reply naming a different certificate than the one asked about
     testTrue(message.find("OCSP_basic_verify failed") != std::string::npos) << "refused because it does not verify against the store";
+}
+
+/**
+ * @brief A certificate status update as a status subscription receives it
+ */
+Value statusUpdate(const certs::certstatus_t status, const std::vector<uint8_t>& reply) {
+    using namespace members;
+    auto update(TypeDef(TypeCode::Struct, {
+                            Struct("value", {Int32("index")}),
+                            Member(TypeCode::UInt8A, "ocsp_response"),
+                        })
+                    .create());
+    update["value.index"] = static_cast<int32_t>(status);
+    shared_array<uint8_t> bytes(reply.size());
+    std::copy(reply.begin(), reply.end(), bytes.begin());
+    update["ocsp_response"] = bytes.freeze();
+    return update;
+}
+
+/**
+ * @brief testAuthorityStatusesDenyUse checks that status updates naming a revoked or expired
+ * authority, signed the way pvxs-cms signs them, are accepted and deny the certificate's use.
+ */
+void testAuthorityStatusesDenyUse() {
+    testShow() << __func__;
+
+    // A status travels as its position in the list, which pvxs-cms shares
+    testEq(static_cast<int>(certs::AUTHORITY_REVOKED), 7);
+    testEq(static_cast<int>(certs::AUTHORITY_EXPIRED), 8);
+    testEq(std::string(certs::CERT_STATE(certs::AUTHORITY_EXPIRED)), "AUTHORITY_EXPIRED");
+
+    const impl::evbase loop("authority");
+    const auto tls_context(buildClientContext(loop, CLIENT1_KEYCHAIN_FILE));
+    const auto trusted_store_ptr(tls_context->getCertStatusExData()->trusted_store_ptr);
+
+    const auto authority(readKeychain(INTERMEDIATE_SERVER_KEYCHAIN_FILE));
+    const auto subject(readKeychain(CLIENT1_KEYCHAIN_FILE));
+    const auto cert_id(statusReplyCertId(authority.cert.get(), subject.cert.get()));
+
+    const struct {
+        certs::certstatus_t status;
+        int ocsp_status;
+        certs::cert_status_class_t status_class;
+    } updates[] = {
+        {certs::VALID, V_OCSP_CERTSTATUS_GOOD, certs::cert_status_class_t::GOOD},
+        {certs::REVOKED, V_OCSP_CERTSTATUS_REVOKED, certs::cert_status_class_t::BAD},
+        {certs::AUTHORITY_REVOKED, V_OCSP_CERTSTATUS_REVOKED, certs::cert_status_class_t::BAD},
+        {certs::EXPIRED, V_OCSP_CERTSTATUS_UNKNOWN, certs::cert_status_class_t::BAD},
+        {certs::AUTHORITY_EXPIRED, V_OCSP_CERTSTATUS_UNKNOWN, certs::cert_status_class_t::BAD},
+    };
+
+    for (const auto& update : updates) {
+        const std::string name(certs::CERT_STATE(update.status));
+        auto accepted{false};
+        auto status_class{certs::cert_status_class_t::UNKNOWN};
+        try {
+            const certs::PVACertificateStatus received(statusUpdate(update.status, signStatusReply(authority, subject.cert.get(), update.ocsp_status)),
+                                                       trusted_store_ptr, cert_id);
+            accepted = true;
+            status_class = static_cast<certs::CertificateStatus>(received).getStatusClass();
+        } catch (std::exception& e) {
+            testDiag("%s refused: %s", name.c_str(), e.what());
+        }
+        testTrue(accepted) << " " << name << " is accepted with the response pvxs-cms signs for it";
+        testEq(static_cast<int>(status_class), static_cast<int>(update.status_class)) << name << " status class";
+    }
 }
 
 /**
@@ -2247,7 +2315,7 @@ void testDefaultBeaconUnchanged() {
 
 
 MAIN(testtls) {
-    testPlan(175);
+    testPlan(188);
     testSetup();
     logger_config_env();
     testSubjectIdentity();
@@ -2276,6 +2344,7 @@ MAIN(testtls) {
     testStatusReplyUnderOwnRootVerifies();
     testStatusReplyUnderOtherAnchorVerifies();
     testStatusReplyUnderUnknownAuthorityRefused();
+    testAuthorityStatusesDenyUse();
     testFakeCertificateNameMatchingAttack();
     // TLS-only transport mode (EPICS_PVAS_SERVER_PORT=NO)
     testNoTcpTokenParsing();

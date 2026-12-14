@@ -89,7 +89,8 @@ class CertStatusSubscriptionException final : public CertStatusException {
     X_IT(PENDING_RENEWAL)  \
     X_IT(EXPIRED)          \
     X_IT(REVOKED)          \
-    X_IT(AUTHORITY_REVOKED)
+    X_IT(AUTHORITY_REVOKED) \
+    X_IT(AUTHORITY_EXPIRED)
 
 // All OCSP certificate statuses
 #define OCSP_CERT_STATUS_LIST     \
@@ -512,7 +513,8 @@ struct PVACertificateStatus final : OCSPStatus {
      */
     bool selfConsistent() const {
         return (ocsp_status == OCSP_CERTSTATUS_UNKNOWN && !(status == VALID || status == REVOKED)) ||
-               (ocsp_status == OCSP_CERTSTATUS_REVOKED && status == REVOKED) || (ocsp_status == OCSP_CERTSTATUS_GOOD && status == VALID);
+               (ocsp_status == OCSP_CERTSTATUS_REVOKED && (status == REVOKED || status == AUTHORITY_REVOKED)) ||
+               (ocsp_status == OCSP_CERTSTATUS_GOOD && status == VALID);
     }
 };
 
@@ -577,7 +579,7 @@ struct CertificateStatus {
      */
     /** Whether the certificate itself, or the authority above it, denies its use. */
     bool isRevokedOrExpired() const noexcept {
-        return status == REVOKED || status == EXPIRED || status == AUTHORITY_REVOKED;
+        return status == REVOKED || status == EXPIRED || status == AUTHORITY_REVOKED || status == AUTHORITY_EXPIRED;
     }
 
      /**
