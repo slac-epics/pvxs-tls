@@ -1371,6 +1371,34 @@ void testAuthorityStatusesDenyUse() {
 }
 
 /**
+ * @brief testUnsignedStatusRefused checks that a status update without a signed response is
+ * refused, whatever status it names.
+ */
+void testUnsignedStatusRefused() {
+    testShow() << __func__;
+
+    const impl::evbase loop("unsigned");
+    const auto tls_context(buildClientContext(loop, CLIENT1_KEYCHAIN_FILE));
+    const auto trusted_store_ptr(tls_context->getCertStatusExData()->trusted_store_ptr);
+
+    const auto authority(readKeychain(INTERMEDIATE_SERVER_KEYCHAIN_FILE));
+    const auto subject(readKeychain(CLIENT1_KEYCHAIN_FILE));
+    const auto cert_id(statusReplyCertId(authority.cert.get(), subject.cert.get()));
+
+    for (const auto status : {certs::UNKNOWN, certs::VALID, certs::REVOKED, certs::EXPIRED, certs::AUTHORITY_REVOKED, certs::AUTHORITY_EXPIRED}) {
+        auto refused{false};
+        try {
+            const certs::PVACertificateStatus received(statusUpdate(status, {}), trusted_store_ptr, cert_id);
+            testDiag("%s accepted with status class %d", certs::CERT_STATE(status),
+                     static_cast<int>(static_cast<certs::CertificateStatus>(received).getStatusClass()));
+        } catch (certs::OCSPParseException&) {
+            refused = true;
+        }
+        testTrue(refused) << " " << certs::CERT_STATE(status) << " without a signed response is refused";
+    }
+}
+
+/**
  * @brief testFakeCertificateNameMatchingAttack tests that TLS authentication
  * is based on cryptographic verification, not just CN name matching.
  *
@@ -2315,7 +2343,7 @@ void testDefaultBeaconUnchanged() {
 
 
 MAIN(testtls) {
-    testPlan(188);
+    testPlan(194);
     testSetup();
     logger_config_env();
     testSubjectIdentity();
@@ -2345,6 +2373,7 @@ MAIN(testtls) {
     testStatusReplyUnderOtherAnchorVerifies();
     testStatusReplyUnderUnknownAuthorityRefused();
     testAuthorityStatusesDenyUse();
+    testUnsignedStatusRefused();
     testFakeCertificateNameMatchingAttack();
     // TLS-only transport mode (EPICS_PVAS_SERVER_PORT=NO)
     testNoTcpTokenParsing();
