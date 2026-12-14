@@ -252,7 +252,7 @@ int main(int argc, char *argv[])
 
         {
             int opt;
-            while ((opt = getopt(argc, argv, "L:F:phV")) != -1) {
+            while ((opt = getopt(argc, argv, "L:F:p:hV")) != -1) {
                 switch(opt) {
                 case 'L':
                 {
