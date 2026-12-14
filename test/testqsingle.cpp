@@ -11,6 +11,7 @@
 
 #include <testMain.h>
 #include <asDbLib.h>
+#include <asLib.h>
 #include <dbAccess.h>
 #include <dbLock.h>
 #include <epicsTime.h>
@@ -591,6 +592,10 @@ void testPutLog()
         {
             testTrue(strcmp(pmessage->hostid, "127.0.0.1")==0 || strcmp(pmessage->hostid, "::1")==0)
                     <<" asTrapWriteMessage "<<escape(pmessage->hostid);
+#ifdef EPICS_ASLIB_HAS_IDENTITY
+            if(!after)
+                testEq(int(pmessage->protocol), int(AS_PROTOCOL_TCP))<<" plain TCP write";
+#endif
 
             // caPutLog assumes "serverSpecific" is always available, and a dbChannel*
             // (or dbAddr* with 3.14)
@@ -618,6 +623,9 @@ void testPutLog()
     } asLog;
 
     ctxt.put("test:log").set("value.index", 1).exec()->wait(5.0);
+    // a rule without TRAPWRITE is not logged
+    ctxt.put("test:notrap").set("value", 5).exec()->wait(5.0);
+    testdbGetFieldEqual("test:notrap", DBR_LONG, 5);
     ctxt.put("test:log").set("value.index", 0).exec()->wait(5.0);
     ctxt.put("test:log").set("value.index", 0).exec()->wait(5.0);
 
@@ -910,7 +918,11 @@ void testMonitorDBE(TestClient& ctxt)
 
 MAIN(testqsingle)
 {
-    testPlan(95);
+#ifdef EPICS_ASLIB_HAS_IDENTITY
+    testPlan(99);
+#else
+    testPlan(96);
+#endif
     testSetup();
     pvxs::logger_config_env();
     generalTimeRegisterCurrentProvider("test", 1, &testTimeCurrent);

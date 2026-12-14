@@ -49,7 +49,6 @@ public:
                    const SecurityClient& securityClient)
         :pfieldsave(pDbChannel->addr.pfield)
         ,pchan(pDbChannel)
-#ifndef EPICS_ASLIB_HAS_IDENTITY
         ,pvt(asTrapWriteWithData((securityClient.cli)[0], // The user is the first element
                          credentials.cred[0].c_str(),     // The user is the first element
                          credentials.host.c_str(),
@@ -58,20 +57,6 @@ public:
                          dbChannelFinalElements(pDbChannel),
                          nullptr
                  ))
-#else
-        ,pvt(asTrapWriteBeforeWithIdentityData(
-            (ASIDENTITY){
-                .user = credentials.cred[0].c_str(),
-                .host = (char *)credentials.host.c_str(),
-                .method =  credentials.method.c_str(),
-                .authority = credentials.authority.c_str(),
-                .protocol = AS_PROTOCOL_TLS },
-            pDbChannel,
-            dbChannelFinalFieldType(pDbChannel),
-            dbChannelFinalElements(pDbChannel),
-            nullptr
-        ))
-#endif
     {
         /* asTrapWrite callbacks may have called clobbered
          * see
