@@ -228,6 +228,15 @@ struct Tester {
         testEq(result["query.b"].as<std::string>(), "hello");
     }
 
+    void argumentAndArgs()
+    {
+        testShow()<<__func__;
+
+        testThrows<std::logic_error>([this]() {
+            cli.rpc("mailbox", initial.cloneEmpty()).arg("a", 5).exec();
+        })<<"an argument Value and arg() values together";
+    }
+
     void orphan()
     {
         testShow()<<__func__;
@@ -276,7 +285,7 @@ struct Tester {
 
 MAIN(testrpc)
 {
-    testPlan(23);
+    testPlan(24);
     testSetup();
     Tester().echo();
     Tester().lazy();
@@ -285,6 +294,7 @@ MAIN(testrpc)
     Tester().cancel();
     Tester().error();
     Tester().builder();
+    Tester().argumentAndArgs();
     Tester().orphan();
     Tester().serversrc();
     cleanup_for_valgrind();
