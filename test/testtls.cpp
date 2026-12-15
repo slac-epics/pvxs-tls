@@ -6,6 +6,7 @@
 #define PVXS_ENABLE_EXPERT_API
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <iomanip>
 #include <map>
@@ -15,6 +16,7 @@
 #include <vector>
 
 #include <epicsEvent.h>
+#include <epicsThread.h>
 #include <epicsUnitTest.h>
 #include <errlog.h>
 #include <osiSock.h>
@@ -986,21 +988,19 @@ bool stackHolds(const STACK_OF(X509)* certificates, const X509* wanted) {
 }
 
 /**
- * @brief Signs a certificate status reply for a certificate, under the authority that issued it
- *
- * pvxs cannot mint one of these on its own, because the factory that does lives in
- * pvxs-cms, so the reply is built here straight from libcrypto.  It says the
- * certificate is good, from now until the usual status validity period is up.
+ * @brief Signs a certificate status reply for a certificate, as pvxs-cms does, valid for the usual period
  */
-std::vector<uint8_t> signStatusReply(const Keychain& authority, const X509* subject) {
-    const ossl_ptr<OCSP_CERTID> cert_id(OCSP_cert_to_id(EVP_sha1(), subject, authority.cert.get()));
+std::vector<uint8_t> signStatusReply(const Keychain& authority, const X509* subject, const int ocsp_status = V_OCSP_CERTSTATUS_GOOD) {
+    const ossl_ptr<OCSP_CERTID> cert_id(OCSP_cert_id_new(EVP_sha1(), X509_get_subject_name(authority.cert.get()),
+                                                         X509_get0_pubkey_bitstr(authority.cert.get()), X509_get0_serialNumber(subject)));
 
     const time_t now(time(nullptr));
     const ossl_ptr<ASN1_TIME> this_update(ASN1_TIME_set(nullptr, now));
     const ossl_ptr<ASN1_TIME> next_update(ASN1_TIME_set(nullptr, now + STATUS_VALID_FOR_SECS));
 
     const ossl_ptr<OCSP_BASICRESP> basic_response(OCSP_BASICRESP_new());
-    if (!OCSP_basic_add1_status(basic_response.get(), cert_id.get(), V_OCSP_CERTSTATUS_GOOD, 0, nullptr, this_update.get(), next_update.get()))
+    if (!OCSP_basic_add1_status(basic_response.get(), cert_id.get(), ocsp_status, OCSP_REVOKED_STATUS_UNSPECIFIED,
+                                ocsp_status == V_OCSP_CERTSTATUS_REVOKED ? this_update.get() : nullptr, this_update.get(), next_update.get()))
         throw std::runtime_error("could not add a certificate status to the reply");
 
     // The signing certificate goes into the reply, which is where the verifier looks for it
@@ -1303,6 +1303,322 @@ void testStatusReplyUnderUnknownAuthorityRefused() {
 }
 
 /**
+ * @brief A certificate status PV value, as the certificate manager posts it
+ */
+Value statusValue(const Value& prototype, const certs::certstatus_t status, const std::vector<uint8_t>& reply) {
+    auto value(prototype.clone());
+    value["value.index"] = static_cast<int32_t>(status);
+    value["ocsp_response"] = shared_array<const uint8_t>(reply.begin(), reply.end());
+    return value;
+}
+
+/**
+ * @brief Serves certificate status PVs, answering the first subscriber to each and the later ones separately
+ */
+struct CertStatusSource final : server::Source {
+    struct StatusPV {
+        Keychain subject;
+        const Value prototype{certs::CertCtx<tag::cert_auth>::getStatusPrototype()};
+        server::SharedPV first{server::SharedPV::buildReadonly()};
+        server::SharedPV later{server::SharedPV::buildReadonly()};
+        size_t channels{0u};
+    };
+
+    epicsMutex lock;
+    std::map<std::string, StatusPV> pvs;
+
+    void onSearch(Search& op) override {
+        Guard G(lock);
+        for (auto& pv : op) {
+            if (pvs.count(pv.name())) pv.claim();
+        }
+    }
+
+    void onCreate(std::unique_ptr<server::ChannelControl>&& op) override {
+        server::SharedPV pv;
+        {
+            Guard G(lock);
+            const auto it(pvs.find(op->name()));
+            if (it == pvs.end()) return;
+            pv = it->second.channels++ ? it->second.later : it->second.first;
+        }
+        pv.attach(std::move(op));
+    }
+};
+
+/**
+ * @brief A certificate manager on plain TCP, sharing its UDP port with the servers under test
+ */
+struct MockCertManager {
+    enum Audience { Everyone, FirstOnly, LaterOnly };
+
+    const Keychain root{readKeychain(CERT_AUTH_KEYCHAIN_FILE)};
+    const std::shared_ptr<CertStatusSource> source{std::make_shared<CertStatusSource>()};
+    std::map<std::string, std::string> pv_names;
+    server::Server serv{server::Config::isolated().build().addSource("certstatus", source)};
+
+    MockCertManager() { serv.start(); }
+
+    //! A server configuration that takes certificate statuses from here
+    server::Config serverConfig(const char* keychain_file) const {
+        auto conf(serv.config());
+        conf.tcp_port = 0u;
+        conf.tls_port = 0u;
+        conf.tls_keychain_file = keychain_file;
+        conf.disableStatusCheck(false);
+        return conf;
+    }
+
+    //! Serves the status PV of the certificate in a keychain, with no status posted yet
+    void serve(const char* keychain_file) {
+        auto subject(readKeychain(keychain_file));
+        const auto pv_name(certs::CertStatusManager::getStatusPvFromCert(subject.cert.get()));
+        Guard G(source->lock);
+        source->pvs[pv_name].subject = std::move(subject);
+        pv_names[keychain_file] = pv_name;
+    }
+
+    //! Posts a status, signed by the root authority, to some or all subscribers of a status PV
+    void post(const char* keychain_file, const certs::certstatus_t status, const Audience audience = Everyone) {
+        server::SharedPV first, later;
+        Value value;
+        {
+            Guard G(source->lock);
+            const auto& pv = source->pvs.at(pv_names.at(keychain_file));
+            const auto ocsp_status = status == certs::REVOKED ? V_OCSP_CERTSTATUS_REVOKED : V_OCSP_CERTSTATUS_GOOD;
+            value = statusValue(pv.prototype, status, signStatusReply(root, pv.subject.cert.get(), ocsp_status));
+            first = pv.first;
+            later = pv.later;
+        }
+        if (audience != LaterOnly) openOrPost(first, value.clone());
+        if (audience != FirstOnly) openOrPost(later, value.clone());
+    }
+
+   private:
+    static void openOrPost(server::SharedPV& pv, const Value& value) {
+        if (pv.isOpen()) pv.post(value);
+        else pv.open(value);
+    }
+};
+
+/**
+ * @brief Waits until a server has this many connections, all authenticated by method if given
+ */
+bool waitForConnections(const server::Server& serv, const size_t count, const char* method = nullptr) {
+    for (unsigned i = 0u; i < 100u; i++) {
+        const auto report(serv.report(false));
+        auto matched(report.connections.size() == count);
+        for (const auto& conn : report.connections) {
+            if (method && !(conn.credentials && conn.credentials->method == method)) matched = false;
+        }
+        if (matched) return true;
+        epicsThreadSleep(0.05);
+    }
+    return false;
+}
+
+/**
+ * @brief The test PV's value, or -1 if the get fails
+ */
+int32_t tryGet(client::Context& cli, const double timeout = 5.0) {
+    try {
+        return cli.get(TEST_PV).exec()->wait(timeout)[TEST_PV_FIELD].as<int32_t>();
+    } catch (std::exception& e) {
+        testDiag("get %s: %s", TEST_PV, e.what());
+        return -1;
+    }
+}
+
+/**
+ * @brief A client of the test PV that records losing a connection it had
+ */
+struct TestPVClient {
+    client::Context cli;
+    std::atomic<bool> connected{false};
+    std::atomic<bool> is_tls{false};
+    epicsEvent lost;
+    std::shared_ptr<client::Connect> conn;
+
+    void start(const client::Config& conf) {
+        cli = conf.build();
+        conn = cli.connect(TEST_PV)
+                   .onConnect([this](const client::Connected& c) {
+                       is_tls = c.cred && c.cred->isTLS;
+                       connected = true;
+                   })
+                   .onDisconnect([this]() {
+                       if (connected.exchange(false)) lost.signal();
+                   })
+                   .exec();
+    }
+
+    void stop() {
+        conn.reset();
+        cli.close();
+    }
+};
+
+/**
+ * @brief testPeerRevokedClosesEveryConnection checks that revoking a client's certificate closes
+ * every connection that presented it, when the first of them has already closed
+ */
+void testPeerRevokedClosesEveryConnection() {
+    testShow() << __func__;
+
+    MockCertManager cms;
+    cms.serve(SERVER1_KEYCHAIN_FILE);
+    cms.post(SERVER1_KEYCHAIN_FILE, certs::VALID);
+    cms.serve(CLIENT1_KEYCHAIN_FILE);
+    cms.post(CLIENT1_KEYCHAIN_FILE, certs::VALID);
+
+    auto initial(nt::NTScalar{TypeCode::Int32}.create());
+    auto mbox(server::SharedPV::buildReadonly());
+    mbox.open(initial.update(TEST_PV_FIELD, 42));
+
+    auto serv(cms.serverConfig(SERVER1_KEYCHAIN_FILE).build().addPV(TEST_PV, mbox));
+    serv.start();
+
+    // Only the server checks statuses
+    auto cli_conf(serv.clientConfig());
+    cli_conf.tls_keychain_file = CLIENT1_KEYCHAIN_FILE;
+    cli_conf.disableStatusCheck();
+
+    TestPVClient peers[3];
+    for (auto& peer : peers) {
+        peer.start(cli_conf);
+        testEq(tryGet(peer.cli), 42);
+        testTrue(peer.is_tls);
+    }
+
+    peers[0].stop();
+    testTrue(waitForConnections(serv, 2u)) << "the server has two connections left";
+
+    cms.post(CLIENT1_KEYCHAIN_FILE, certs::REVOKED);
+
+    testTrue(peers[1].lost.wait(5.0)) << "the server closes the second connection";
+    testTrue(peers[2].lost.wait(5.0)) << "the server closes the third connection";
+
+    for (auto& peer : peers) peer.stop();
+    testTrue(waitForConnections(serv, 0u)) << "the server keeps none of the connections it closed";
+}
+
+/**
+ * @brief testPeerStatusReachesEveryWaitingConnection checks that a client's certificate status
+ * lets through every connection waiting for it
+ */
+void testPeerStatusReachesEveryWaitingConnection() {
+    testShow() << __func__;
+
+    MockCertManager cms;
+    cms.serve(SERVER1_KEYCHAIN_FILE);
+    cms.post(SERVER1_KEYCHAIN_FILE, certs::VALID);
+    cms.serve(CLIENT1_KEYCHAIN_FILE);
+
+    auto initial(nt::NTScalar{TypeCode::Int32}.create());
+    auto mbox(server::SharedPV::buildReadonly());
+    mbox.open(initial.update(TEST_PV_FIELD, 42));
+
+    auto serv(cms.serverConfig(SERVER1_KEYCHAIN_FILE).build().addPV(TEST_PV, mbox));
+    serv.start();
+
+    auto cli_conf(serv.clientConfig());
+    cli_conf.tls_keychain_file = CLIENT1_KEYCHAIN_FILE;
+    cli_conf.disableStatusCheck();
+
+    auto cli1(cli_conf.build());
+    auto cli2(cli_conf.build());
+    const auto get1(cli1.get(TEST_PV).exec());
+    const auto get2(cli2.get(TEST_PV).exec());
+
+    testTrue(waitForConnections(serv, 2u, TLS_METHOD_STRING)) << "both connections wait for the client's status";
+    cms.post(CLIENT1_KEYCHAIN_FILE, certs::VALID);
+
+    for (const auto& get : {get1, get2}) {
+        try {
+            testEq(get->wait(5.0)[TEST_PV_FIELD].as<int32_t>(), 42) << "the connection goes ahead";
+        } catch (std::exception& e) {
+            testFail("the connection is still waiting: %s", e.what());
+        }
+    }
+}
+
+/**
+ * @brief testStapledStatusIsUsed checks that a client goes ahead on a stapled status
+ * without waiting for the certificate manager
+ */
+void testStapledStatusIsUsed() {
+    testShow() << __func__;
+
+    MockCertManager cms;
+    cms.serve(SERVER3_KEYCHAIN_FILE);
+    // The server asks first and is answered; its clients are not
+    cms.post(SERVER3_KEYCHAIN_FILE, certs::VALID, MockCertManager::FirstOnly);
+
+    auto initial(nt::NTScalar{TypeCode::Int32}.create());
+    auto mbox(server::SharedPV::buildReadonly());
+    mbox.open(initial.update(TEST_PV_FIELD, 42));
+
+    auto serv_conf(cms.serverConfig(SERVER3_KEYCHAIN_FILE));
+    serv_conf.disableStapling(false);
+    auto serv(serv_conf.build().addPV(TEST_PV, mbox));
+    serv.start();
+
+    // The client has no certificate of its own to check
+    auto cli_conf(serv.clientConfig());
+    cli_conf.tls_keychain_file = CERT_AUTH_CERT_FILE;
+    cli_conf.disableStatusCheck(false);
+    cli_conf.disableStapling(false);
+
+    // The server staples once its own status arrives
+    int32_t value{-1};
+    bool is_tls{false};
+    for (unsigned attempt = 0u; attempt < 3u && value != 42; attempt++) {
+        TestPVClient client;
+        client.start(cli_conf);
+        value = tryGet(client.cli);
+        is_tls = client.is_tls;
+        client.stop();
+    }
+    testEq(value, 42) << "the client goes ahead on the stapled status";
+    testTrue(is_tls);
+}
+
+/**
+ * @brief testServerRevokedClosesClientConnection checks that a client closes its connection
+ * to a server whose certificate is revoked, and tells the application
+ */
+void testServerRevokedClosesClientConnection() {
+    testShow() << __func__;
+
+    MockCertManager cms;
+    cms.serve(SERVER1_KEYCHAIN_FILE);
+    cms.post(SERVER1_KEYCHAIN_FILE, certs::VALID);
+
+    auto initial(nt::NTScalar{TypeCode::Int32}.create());
+    auto mbox(server::SharedPV::buildReadonly());
+    mbox.open(initial.update(TEST_PV_FIELD, 42));
+
+    auto serv(cms.serverConfig(SERVER1_KEYCHAIN_FILE).build().addPV(TEST_PV, mbox));
+    serv.start();
+
+    auto cli_conf(serv.clientConfig());
+    cli_conf.tls_keychain_file = CERT_AUTH_CERT_FILE;
+    cli_conf.disableStatusCheck(false);
+
+    TestPVClient client;
+    client.start(cli_conf);
+    testEq(tryGet(client.cli), 42);
+    testTrue(client.is_tls);
+
+    // The server asks first and is not told
+    cms.post(SERVER1_KEYCHAIN_FILE, certs::REVOKED, MockCertManager::LaterOnly);
+
+    testTrue(client.lost.wait(5.0)) << "the client closes the connection and tells the application";
+    testEq(tryGet(client.cli, 1.0), -1) << "a get does not reach the server whose certificate is revoked";
+    client.stop();
+}
+
+/**
  * @brief testFakeCertificateNameMatchingAttack tests that TLS authentication
  * is based on cryptographic verification, not just CN name matching.
  *
@@ -1470,25 +1786,20 @@ void testServerLocalCertBadTearsDownTlsConn() {
     auto cli_conf(serv.clientConfig());
     cli_conf.tls_keychain_file = CLIENT1_KEYCHAIN_FILE;
 
-    auto cli(cli_conf.build());
-
     mbox.open(initial.update(TEST_PV_FIELD, 42));
     serv.start();
 
-    bool is_tls{false};
-    epicsEvent disconnected_evt;
-    auto conn(cli.connect(TEST_PV)
-        .onConnect([&is_tls](const client::Connected& c) { is_tls = c.cred && c.cred->isTLS; })
-        .onDisconnect([&disconnected_evt]() { disconnected_evt.signal(); })
-        .exec());
+    TestPVClient client;
+    client.start(cli_conf);
+    auto& cli = client.cli;
 
-    auto reply(cli.get(TEST_PV).exec()->wait(5.0));
-    testTrue(is_tls) << "Initial connection must be over TLS";
-    testEq(reply[TEST_PV_FIELD].as<int32_t>(), 42);
+    const auto value(tryGet(cli));
+    testTrue(client.is_tls) << "Initial connection must be over TLS";
+    testEq(value, 42);
 
     serv.testInjectEntityCertBad();
 
-    testTrue(disconnected_evt.wait(5.0))
+    testTrue(client.lost.wait(5.0))
         << "Client must observe disconnect after server's local cert went BAD";
 
     bool reconnect_is_tls{true};
@@ -1535,25 +1846,19 @@ void testClientLocalCertBadTearsDownTlsConn() {
     auto cli_conf(serv.clientConfig());
     cli_conf.tls_keychain_file = CLIENT1_KEYCHAIN_FILE;
 
-    auto cli(cli_conf.build());
-
     mbox.open(initial.update(TEST_PV_FIELD, 42));
     serv.start();
 
-    bool is_tls{false};
-    epicsEvent disconnected_evt;
-    auto conn(cli.connect(TEST_PV)
-        .onConnect([&is_tls](const client::Connected& c) { is_tls = c.cred && c.cred->isTLS; })
-        .onDisconnect([&disconnected_evt]() { disconnected_evt.signal(); })
-        .exec());
+    TestPVClient client;
+    client.start(cli_conf);
 
-    auto reply(cli.get(TEST_PV).exec()->wait(5.0));
-    testTrue(is_tls) << "Initial connection must be over TLS";
-    testEq(reply[TEST_PV_FIELD].as<int32_t>(), 42);
+    const auto value(tryGet(client.cli));
+    testTrue(client.is_tls) << "Initial connection must be over TLS";
+    testEq(value, 42);
 
-    cli.testInjectEntityCertBad();
+    client.cli.testInjectEntityCertBad();
 
-    testTrue(disconnected_evt.wait(5.0))
+    testTrue(client.lost.wait(5.0))
         << "Client must observe disconnect after its own local cert went BAD";
 }
 
@@ -2247,7 +2552,7 @@ void testDefaultBeaconUnchanged() {
 
 
 MAIN(testtls) {
-    testPlan(175);
+    testPlan(194);
     testSetup();
     logger_config_env();
     testSubjectIdentity();
@@ -2276,6 +2581,10 @@ MAIN(testtls) {
     testStatusReplyUnderOwnRootVerifies();
     testStatusReplyUnderOtherAnchorVerifies();
     testStatusReplyUnderUnknownAuthorityRefused();
+    testPeerRevokedClosesEveryConnection();
+    testPeerStatusReachesEveryWaitingConnection();
+    testStapledStatusIsUsed();
+    testServerRevokedClosesClientConnection();
     testFakeCertificateNameMatchingAttack();
     // TLS-only transport mode (EPICS_PVAS_SERVER_PORT=NO)
     testNoTcpTokenParsing();

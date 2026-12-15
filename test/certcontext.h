@@ -54,6 +54,9 @@
 #define SERVER1_KEYCHAIN_FILE_PWD ""
 #define SERVER2_KEYCHAIN_FILE "server2.p12"
 #define SERVER2_KEYCHAIN_FILE_PWD ""
+/* Issued by the root, so a status the root signs names this certificate's issuer */
+#define SERVER3_KEYCHAIN_FILE "server3.p12"
+#define SERVER3_KEYCHAIN_FILE_PWD ""
 #define IOC1_KEYCHAIN_FILE "ioc1.p12"
 #define IOC1_KEYCHAIN_FILE_PWD ""
 #define CLIENT1_KEYCHAIN_FILE "client1.p12"

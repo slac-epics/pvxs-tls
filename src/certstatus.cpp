@@ -466,8 +466,8 @@ cert_status_ptr<CertStatusManager> CertStatusManager::subscribe(const client::Co
                                // (which would ~evbase -> join() this very worker thread -> self-join).
                                const auto cb = weak_callback.lock();
                                if (!cb) return;
-                               const auto update = s.pop();
-                               if (update) {
+                               // Drain the queue: a subscription notifies again only once pop() returns empty
+                               while (const auto update = s.pop()) {
                                    try {
                                         auto status_update{PVACertificateStatus(update, trusted_store_ptr, cert_id)};
                                         log_debug_printf(status, "Status subscription %s received: %s\n", s.name().c_str(), status_update.status.s);

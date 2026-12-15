@@ -111,8 +111,31 @@ struct SSLPeerStatusAndMonitor : public std::enable_shared_from_this<SSLPeerStat
     certs::cert_status_ptr<certs::CertStatusManager> cert_status_manager;
     bool subscribed{false};
 
-    // The function to call when the peer status changes
-    const std::function<void(certs::cert_status_class_t)> fn;
+    // The functions to call when the peer status changes, keyed by the connection watching
+    std::map<const void*, std::function<void(certs::cert_status_class_t)>> listeners;
+
+    void addListener(const void* owner, const std::function<void(certs::cert_status_class_t)>& fn) {
+        if (!fn || !owner) return;
+        Guard G(lock);
+        listeners[owner] = fn;
+    }
+
+    void removeListener(const void* owner) {
+        if (!owner) return;
+        Guard G(lock);
+        listeners.erase(owner);
+    }
+
+    //! Calls a copy of the listeners, since a listener may remove itself
+    void notify(const certs::cert_status_class_t status_class) {
+        std::vector<std::function<void(certs::cert_status_class_t)>> tell;
+        {
+            Guard G(lock);
+            tell.reserve(listeners.size());
+            for (const auto& listener : listeners) tell.push_back(listener.second);
+        }
+        for (const auto& listener : tell) listener(status_class);
+    }
 
     // The serial number of the certificate being monitored.  We get the status PV from the cert, so we know that it is from the right certificate authority
     const serial_number_t serial_number;
@@ -127,8 +150,10 @@ struct SSLPeerStatusAndMonitor : public std::enable_shared_from_this<SSLPeerStat
      * @param serial_number the serial number of the certificate that we're monitoring
      * @param ex_data_ptr the ex_data structure that the list of peer status and monitors is stored, for cleanup
      * @param fn function to call when the status changes
+     * @param owner the connection that fn tells
      */
-    SSLPeerStatusAndMonitor(serial_number_t serial_number, CertStatusExData* ex_data_ptr, const std::function<void(certs::cert_status_class_t)>& fn);
+    SSLPeerStatusAndMonitor(serial_number_t serial_number, CertStatusExData* ex_data_ptr, const std::function<void(certs::cert_status_class_t)>& fn,
+                            const void* owner = nullptr);
 
     /**
      * @brief Constructor when no monitoring is needed
@@ -190,6 +215,8 @@ struct CertStatusExData {
     // if it does then we still use the serial number but we error out with a clash if there is a clash
     // of serial numbers across different CAs when creating the second subscription
     std::map<serial_number_t, std::weak_ptr<SSLPeerStatusAndMonitor>> peer_statuses{};
+    // Statuses stapled to a handshake, keyed by serial number, until the connection subscribes
+    std::map<serial_number_t, certs::CertificateStatus> stapled_statuses{};
     // map to keep status validity expiration handler parameters from going stale
     std::map<serial_number_t, StatusValidityExpirationHandlerParam> sveh_params{};
 
@@ -242,7 +269,7 @@ struct CertStatusExData {
         return BN_get_word(bn.get());
     }
 
-    std::shared_ptr<SSLPeerStatusAndMonitor> createPeerStatus(serial_number_t serial_number, const std::function<void(certs::cert_status_class_t)> &fn);
+    std::shared_ptr<SSLPeerStatusAndMonitor> createPeerStatus(serial_number_t serial_number, const std::function<void(certs::cert_status_class_t)> &fn, const void* owner = nullptr);
 
     /**
      * @brief Sets the peer status for the given certificate
@@ -260,11 +287,13 @@ struct CertStatusExData {
         return setPeerStatus(peer_cert.get(), {}, fn);
     }
 
-    std::shared_ptr<SSLPeerStatusAndMonitor> setPeerStatus(X509* peer_cert_ptr, const std::function<void(certs::cert_status_class_t)>& fn = nullptr) {
-        return setPeerStatus(peer_cert_ptr, {}, fn);
+    std::shared_ptr<SSLPeerStatusAndMonitor> setPeerStatus(X509* peer_cert_ptr, const std::function<void(certs::cert_status_class_t)>& fn = nullptr,
+                                                           const void* owner = nullptr) {
+        return setPeerStatus(peer_cert_ptr, {}, fn, owner);
     }
 
-    std::shared_ptr<SSLPeerStatusAndMonitor> setPeerStatus(X509* peer_cert_ptr, const certs::CertificateStatus& new_status, const std::function<void(certs::cert_status_class_t)> &fn = nullptr);
+    std::shared_ptr<SSLPeerStatusAndMonitor> setPeerStatus(X509* peer_cert_ptr, const certs::CertificateStatus& new_status, const std::function<void(certs::cert_status_class_t)> &fn = nullptr,
+                                                           const void* owner = nullptr);
 
     /**
      * @brief Returns the currently cached peer status and monitor if any.  Null if none cached
@@ -284,9 +313,10 @@ struct CertStatusExData {
      * @brief Subscribes to peer status if required and not already monitoring
      * @param cert_ptr - peer certificate status to subscribe to
      * @param fn - Function to call when the peer status changes from good to bad or vice versa
+     * @param owner - the connection that fn tells
      * @return a shared pointer to the peer status and optional monitor
      */
-    std::shared_ptr<SSLPeerStatusAndMonitor> subscribeToPeerCertStatus(X509* cert_ptr, const std::function<void(certs::cert_status_class_t)> &fn);
+    std::shared_ptr<SSLPeerStatusAndMonitor> subscribeToPeerCertStatus(X509* cert_ptr, const std::function<void(certs::cert_status_class_t)> &fn, const void* owner);
 
    private:
     /**
@@ -296,12 +326,13 @@ struct CertStatusExData {
      * sets up the function to call when the peer status changes. If the peer status already exists then it is returned.
      *
      * @param serial_number the serial number of the peer certificate to monitor
+     * @param owner - the connection that fn tells
      * @param status_pv - status pv
      * @param cert_id the ID of the peer certificate to monitor
      * @param fn - Function to call when the peer status changes
      * @return The peer status that was created or found
      */
-    std::shared_ptr<SSLPeerStatusAndMonitor> getOrCreatePeerStatus(serial_number_t serial_number, const std::string& status_pv = {},
+    std::shared_ptr<SSLPeerStatusAndMonitor> getOrCreatePeerStatus(serial_number_t serial_number, const void* owner, const std::string& status_pv = {},
                                                                    const std::string& cert_id = {},
                                                                    const std::function<void(certs::cert_status_class_t)> &fn = nullptr);
 };
@@ -444,7 +475,7 @@ struct SSLContext {
     bool hasExpired() const;
 
     static bool getPeerCredentials(PeerCredentials& cred, const SSL* ctx);
-    static std::shared_ptr<SSLPeerStatusAndMonitor>  subscribeToPeerCertStatus(const SSL* ssl, const std::function<void(certs::cert_status_class_t)> &fn);
+    static std::shared_ptr<SSLPeerStatusAndMonitor>  subscribeToPeerCertStatus(const SSL* ssl, const std::function<void(certs::cert_status_class_t)> &fn, const void* owner);
     const certs::PVACertificateStatus& get_cert_status() { return cert_status; }
 
     /**
