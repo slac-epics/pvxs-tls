@@ -122,7 +122,7 @@ public:
      *  Flow control operations against an outbound "window" size, which is the number of updates which may
      *  be sent before a client ack. must be received.  By default both high and low levels are zero.
      *
-     *  onLowMark callback is not currently implemented and the 'low' level is not used.
+     *  onLowMark callback will be invoked when an update is sent and the window size is at or below (<=) 'low'.
      *  onHighMark callback will be invoked when a client ack. is received and the window size is above (>) 'high'.
      */
     virtual void setWatermarks(size_t low, size_t high) =0;
@@ -170,7 +170,7 @@ struct PVXS_API ChannelControl : public OpBase {
     {}
     virtual ~ChannelControl() =0;
 
-    //! Invoked when a new GET or PUT Operation is requested through this Channel
+    //! Invoked when a new GET, PUT, or GET_FIELD (info) Operation is requested through this Channel
     virtual void onOp(std::function<void(std::unique_ptr<ConnectOp>&&)>&& ) =0;
     //! Invoked when the peer executes an RPC
     virtual void onRPC(std::function<void(std::unique_ptr<ExecOp>&&, Value&&)>&& fn)=0;
