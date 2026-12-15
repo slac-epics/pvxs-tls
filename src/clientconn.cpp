@@ -40,7 +40,7 @@ DEFINE_LOGGER(stapling, "pvxs.stapling");
 int clientOCSPCallback(SSL* ctx, ossl::SSLContext*) {
     log_debug_printf(stapling, "Client OCSP Stapling: %s\n", "clientOCSPCallback");
     // Find out what the peer cert we're verifying is
-    X509* peer_cert = SSL_get_peer_certificate(ctx);
+    X509* peer_cert = SSL_get0_peer_certificate(ctx);
 
     // Get the ex_data from the tls context, return if no peer-statuses to set
     const auto ex_data = ossl::CertStatusExData::fromSSL(ctx);
@@ -395,8 +395,7 @@ void Connection::peerStatusCallback(certs::cert_status_class_t status_class) {
         proceedWithCreatingChannels();
     } else if (status_class == certs::cert_status_class_t::BAD) {
         log_debug_printf(certs, "Cancel Wait to Creating Channels: BAD CERT STATUS%s\n", "");
-        cert_status_disconnect = true;
-        disconnect();
+        closeOnBadPeerStatus();
     } else {
         log_debug_printf(certs, "Continue Waiting to Create Channels: UNKNOWN CERT STATUS%s\n", "");
     }

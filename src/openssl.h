@@ -111,44 +111,22 @@ struct SSLPeerStatusAndMonitor : public std::enable_shared_from_this<SSLPeerStat
     certs::cert_status_ptr<certs::CertStatusManager> cert_status_manager;
     bool subscribed{false};
 
-    // Everything watching this certificate, and what to call when its standing changes.
-    //
-    // One of these exists per certificate, not per connection, because the status is a property
-    // of the certificate. More than one connection can be presented the same certificate at the
-    // same time, and in a long lived server they routinely are, so every one of them has to be
-    // told rather than only whichever arrived first. A listener is added when a connection
-    // begins watching and removed when it ends, which is what keeps this from growing for as
-    // long as the process runs.
+    // The functions to call when the peer status changes, keyed by the connection watching
     std::map<const void*, std::function<void(certs::cert_status_class_t)>> listeners;
 
-    //! Add something to be told when this certificate's standing changes, keyed by the watcher
-    //! itself so it can stop being told without anything having to be handed back to it.
     void addListener(const void* owner, const std::function<void(certs::cert_status_class_t)>& fn) {
         if (!fn || !owner) return;
         Guard G(lock);
         listeners[owner] = fn;
     }
 
-    //! Stop telling a listener.  Safe to call for one that was never added.
     void removeListener(const void* owner) {
         if (!owner) return;
         Guard G(lock);
         listeners.erase(owner);
     }
 
-    //! How many things are listening
-    size_t listenerCount() { Guard G(lock); return listeners.size(); }
-
-    //! Whether anything is listening, which decides whether a status is worth chasing
-    bool hasListeners() {
-        Guard G(lock);
-        return !listeners.empty();
-    }
-
-    //! Tell everything watching this certificate that its standing has changed.
-    //!
-    //! The list is copied before anything is called, so a listener that adds or removes one
-    //! while being told, which tearing a connection down does, cannot invalidate the walk.
+    //! Calls a copy of the listeners, since a listener may remove itself
     void notify(const certs::cert_status_class_t status_class) {
         std::vector<std::function<void(certs::cert_status_class_t)>> tell;
         {
@@ -172,6 +150,7 @@ struct SSLPeerStatusAndMonitor : public std::enable_shared_from_this<SSLPeerStat
      * @param serial_number the serial number of the certificate that we're monitoring
      * @param ex_data_ptr the ex_data structure that the list of peer status and monitors is stored, for cleanup
      * @param fn function to call when the status changes
+     * @param owner the connection that fn tells
      */
     SSLPeerStatusAndMonitor(serial_number_t serial_number, CertStatusExData* ex_data_ptr, const std::function<void(certs::cert_status_class_t)>& fn,
                             const void* owner = nullptr);
@@ -236,14 +215,7 @@ struct CertStatusExData {
     // if it does then we still use the serial number but we error out with a clash if there is a clash
     // of serial numbers across different CAs when creating the second subscription
     std::map<serial_number_t, std::weak_ptr<SSLPeerStatusAndMonitor>> peer_statuses{};
-    // Statuses stapled into a TLS handshake, keyed by the serial number of the peer's
-    // certificate, held until the connection for that peer creates its own peer status.
-    //
-    // A stapled status arrives while the handshake is still running, which is before any
-    // connection exists to hold the peer status.  The map above keeps only weak references,
-    // so the peer status created for a stapled result is destroyed as soon as the stapling
-    // callback returns, and the result is lost with it.  The status itself is kept here and
-    // applied to the peer status the connection creates a moment later.
+    // Statuses stapled to a handshake, keyed by serial number, until the connection subscribes
     std::map<serial_number_t, certs::CertificateStatus> stapled_statuses{};
     // map to keep status validity expiration handler parameters from going stale
     std::map<serial_number_t, StatusValidityExpirationHandlerParam> sveh_params{};
@@ -341,6 +313,7 @@ struct CertStatusExData {
      * @brief Subscribes to peer status if required and not already monitoring
      * @param cert_ptr - peer certificate status to subscribe to
      * @param fn - Function to call when the peer status changes from good to bad or vice versa
+     * @param owner - the connection that fn tells
      * @return a shared pointer to the peer status and optional monitor
      */
     std::shared_ptr<SSLPeerStatusAndMonitor> subscribeToPeerCertStatus(X509* cert_ptr, const std::function<void(certs::cert_status_class_t)> &fn, const void* owner);
@@ -353,6 +326,7 @@ struct CertStatusExData {
      * sets up the function to call when the peer status changes. If the peer status already exists then it is returned.
      *
      * @param serial_number the serial number of the peer certificate to monitor
+     * @param owner - the connection that fn tells
      * @param status_pv - status pv
      * @param cert_id the ID of the peer certificate to monitor
      * @param fn - Function to call when the peer status changes

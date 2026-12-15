@@ -55,9 +55,6 @@ ConnBase::ConnBase(bool isClient, bool isTLS, bool sendBE, evbufferevent&& bev, 
 
 ConnBase::~ConnBase() {
 #ifdef PVXS_ENABLE_OPENSSL
-    // Stop being told about the peer's certificate. The holder is shared with every other
-    // connection presented the same certificate and outlives this one, so leaving the
-    // registration behind would leave it calling into a connection that has gone.
     if (peer_status) peer_status->removeListener(this);
 #endif
 }
@@ -70,6 +67,14 @@ const char* ConnBase::peerLabel() const
 #ifdef PVXS_ENABLE_OPENSSL
 bool ConnBase::isPeerStatusGood() const {
     return peer_status && peer_status->status.getStatusClass() == certs::cert_status_class_t::GOOD;
+}
+
+void ConnBase::closeOnBadPeerStatus() {
+    if (!bev) return;  // already closed and cleaned up
+    cert_status_disconnect = true;
+    disconnect();
+    // While bevEvent() is still subscribing, peer_status is unset and bevEvent() cleans up
+    if (peer_status) cleanup();
 }
 #endif
 
@@ -172,9 +177,7 @@ void ConnBase::bevEvent(const short events) {
                         // peer status updates can originate from other threads (eg. cert status client)
                         // so never capture a raw ConnBase* here.
                         const auto weakself = std::weak_ptr<ConnBase>(self_from_this());
-                        // Keyed by this connection, because the peer status is shared by every
-                        // connection presented the same certificate and each of them has to be
-                        // told. Removed again in ~ConnBase.
+                        // The listener is removed in ~ConnBase()
                         peer_status = ossl::SSLContext::subscribeToPeerCertStatus(ctx, [weakself](certs::cert_status_class_t status_class) {
                             if (const auto self = weakself.lock()) {
                                 self->peerStatusCallback(status_class);

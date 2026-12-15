@@ -828,6 +828,7 @@ void SSLPeerStatusAndMonitor::restartStatusValidityTimerFromCertStatus() {
  * @param peer_cert_ptr - Peer certificate pointer
  * @param new_status - Certificate status
  * @param fn function to be configured to be called for updates
+ * @param owner the connection that fn tells
  * @return The peer status that was set
  */
 std::shared_ptr<SSLPeerStatusAndMonitor> CertStatusExData::setPeerStatus(X509 *peer_cert_ptr,
@@ -843,22 +844,12 @@ std::shared_ptr<SSLPeerStatusAndMonitor> CertStatusExData::setPeerStatus(X509 *p
         peer_status_and_monitor = getOrCreatePeerStatus(serial_number, owner);
     }
 
-    // Carry a stapled status across to the connection.
-    //
-    // Stapling runs during the handshake, before any connection holds this peer status, and
-    // peer_statuses keeps only weak references, so the peer status created here is destroyed
-    // as soon as the stapling callback returns.  Remember the status and apply it when the
-    // connection subscribes, otherwise the connection starts from UNKNOWN and defers every
-    // channel until a subscription reports GOOD.  Where the status process variable is only
-    // reachable through the peer being gated, as with a gateway that serves TLS alone, that
-    // subscription can never complete and the connection never carries anything.
+    // A stapled status arrives before the connection subscribes, so it is kept for that subscription
     auto effective_status = new_status;
     if (fn) {
         const auto stapled = stapled_statuses.find(serial_number);
         if (stapled != stapled_statuses.end()) {
             if (new_status.getStatusClass() == certs::cert_status_class_t::UNKNOWN) effective_status = stapled->second;
-            // The connection owns the peer status from here, and its subscription carries
-            // every later change, so the stapled copy has done its job.
             stapled_statuses.erase(stapled);
         }
     } else if (new_status.getStatusClass() != certs::cert_status_class_t::UNKNOWN) {
@@ -902,6 +893,7 @@ std::shared_ptr<SSLPeerStatusAndMonitor> CertStatusExData::getOrCreatePeerStatus
  * @brief Create a peer status in the list of statuses or return an existing one
  * @param serial_number the serial number to index into the list
  * @param fn optional function that will be called as status changes if provided
+ * @param owner the connection that fn tells
  * @return the existing or new peer status
  */
 std::shared_ptr<SSLPeerStatusAndMonitor> CertStatusExData::createPeerStatus(serial_number_t serial_number, const std::function<void(certs::cert_status_class_t)> &fn,
@@ -910,10 +902,6 @@ std::shared_ptr<SSLPeerStatusAndMonitor> CertStatusExData::createPeerStatus(seri
     if (existing_peer_status_entry != peer_statuses.end()) {
         auto peer_status (existing_peer_status_entry->second.lock());
         if (peer_status) {
-            // Whoever is asking now is watching this certificate too, and has to be told when
-            // its standing changes. Returning the existing holder without adding them left only
-            // whichever connection got here first being told, and in a long lived server that
-            // one is usually already gone, so nothing was told at all.
             peer_status->addListener(owner, fn);
             return peer_status;
         }
@@ -965,7 +953,7 @@ void SSLPeerStatusAndMonitor::updateStatus(const certs::CertificateStatus &new_s
             status_class = self->status.getStatusClass();
         }
 
-        // Tell everything watching this certificate, if its standing actually changed
+        // Tell every listener if the status class changed
         if (status_class != prior_status_class)
             self->notify(status_class);
 
@@ -1305,6 +1293,7 @@ bool SSLContext::getPeerCredentials(PeerCredentials &C, const SSL *ctx) {
  *
  * @param ssl the SSL context to get the peer certificate from
  * @param fn the function to call when the certificate status changes
+ * @param owner the connection that fn tells
  * @return true if the peer certificate status was successfully subscribed, false otherwise
  */
 std::shared_ptr<SSLPeerStatusAndMonitor> SSLContext::subscribeToPeerCertStatus(const SSL *ssl, const std::function<void(certs::cert_status_class_t)> &fn,

@@ -195,6 +195,7 @@ protected:
     virtual void bevEvent(short events);
 #ifdef PVXS_ENABLE_OPENSSL
     virtual void peerStatusCallback(certs::cert_status_class_t status_class) = 0;
+    void closeOnBadPeerStatus();
 #endif
     virtual void bevRead();
     virtual void bevWrite();
