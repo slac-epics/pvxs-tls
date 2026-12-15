@@ -673,6 +673,8 @@ std::shared_ptr<Operation> RPCBuilder::exec()
         throw std::logic_error("NULL Builder");
     if(!_autoexec)
         throw std::logic_error("autoExec(false) not possible for rpc()");
+    if(_argument && _args)
+        throw std::logic_error("rpc() takes an argument Value or arg() values, not both");
 
     auto context(ctx->impl->shared_from_this());
 

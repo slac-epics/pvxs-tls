@@ -457,12 +457,23 @@ public:
 
     /** Execute "stateless" remote procedure call operation.
      *
+     * The argument is either the Value given here or the values given to RPCBuilder::arg(), not both.
+     *
      * Simple blocking
      *
      * @code
      * Value arg = ...;
      * Context ctxt(...);
      * auto result = ctxt.rpc("pv:name", arg)
+     *                   .exec()
+     *                   ->wait();
+     * @endcode
+     *
+     * With argument values, sent as an NTURI query
+     *
+     * @code
+     * Context ctxt(...);
+     * auto result = ctxt.rpc("pv:name")
      *                   .arg("blah", 5)
      *                   .arg("other", "example")
      *                   .exec()
@@ -891,6 +902,8 @@ public:
     /** Execute the network operation.
      *  The caller must keep returned Operation pointer until completion
      *  or the operation will be implicitly canceled.
+     *  @throws std::logic_error if given both an argument Value and arg() values.
+     *  @since UNRELEASED Throws std::logic_error if given both.
      */
     PVXS_API
     std::shared_ptr<Operation> exec();
