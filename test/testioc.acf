@@ -15,3 +15,7 @@ ASG(SPECIAL) {
 ASG(RO) {
     RULE(1, READ)
 }
+
+ASG(NOTRAP) {
+    RULE(1,WRITE)
+}

@@ -36,6 +36,9 @@ record(bo, "test:log") {
     field(ZNAM, "Something")
     field(ONAM, "Else")
 }
+record(longout, "test:notrap") {
+    field(ASG, "NOTRAP")
+}
 record(waveform, "test:wf:f64") {
     field(FTVL, "DOUBLE")
     field(NELM, "10")
