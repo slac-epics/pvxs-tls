@@ -597,10 +597,7 @@ int main(int argc, char *argv[])
             p12.write("intermediateCA.p12");
         }
 
-        // from this point, the EPICS Root Certificate Authority key is no longer needed.
-        root_key.reset();
-
-        // remaining certificates issued by intermediate.
+        // certificates issued by intermediate.
         // extendedKeyUsage derived from name: client, server, or IOC (both client and server)
         // client1 is kept past the loop because the keychains holding it alongside more
         // than one trust anchor cannot be written until the alternate root below exists.
@@ -644,6 +641,32 @@ int main(int argc, char *argv[])
                 client1_key = std::move(key);
             }
         }
+
+        // a server-type cert. with the status extension, issued directly from the root
+        {
+            CertCreator cc;
+            cc.CN = "server3";
+            cc.root = root_cert.get();
+            cc.serial = serial++;
+            cc.key_usage = "digitalSignature";
+            cc.extended_key_usage = "serverAuth";
+            cc.issuer = root_cert.get();
+            cc.ikey = root_key.get();
+
+            pvxs::ossl_ptr<X509> cert;
+            pvxs::ossl_ptr<EVP_PKEY> key;
+            std::tie(key, cert) = cc.create();
+
+            PKCS12Writer p12(outdir);
+            p12.friendlyName = cc.CN;
+            p12.key = key.get();
+            p12.cert = cert.get();
+            MUST(1, sk_X509_push(p12.cacerts.get(), root_cert.get()));
+            p12.write("server3.p12");
+        }
+
+        // from this point, the EPICS Root Certificate Authority key is no longer needed.
+        root_key.reset();
 
         // ============================================================
         // Alternate certificate hierarchy for trust anchor mismatch tests
