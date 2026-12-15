@@ -65,6 +65,7 @@ std::shared_ptr<Operation> DiscoverBuilder::exec()
 
     auto op(std::make_shared<Discovery>(context, std::string()));
     op->notify = std::move(_fn);
+    op->waiter = std::make_shared<ResultWaiter>();
 
     auto syncCancel(_syncCancel);
     std::shared_ptr<Discovery> external(op.get(), [op, syncCancel](Discovery*) mutable {
