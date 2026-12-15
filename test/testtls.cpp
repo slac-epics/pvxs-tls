@@ -1786,25 +1786,20 @@ void testServerLocalCertBadTearsDownTlsConn() {
     auto cli_conf(serv.clientConfig());
     cli_conf.tls_keychain_file = CLIENT1_KEYCHAIN_FILE;
 
-    auto cli(cli_conf.build());
-
     mbox.open(initial.update(TEST_PV_FIELD, 42));
     serv.start();
 
-    bool is_tls{false};
-    epicsEvent disconnected_evt;
-    auto conn(cli.connect(TEST_PV)
-        .onConnect([&is_tls](const client::Connected& c) { is_tls = c.cred && c.cred->isTLS; })
-        .onDisconnect([&disconnected_evt]() { disconnected_evt.signal(); })
-        .exec());
+    TestPVClient client;
+    client.start(cli_conf);
+    auto& cli = client.cli;
 
-    auto reply(cli.get(TEST_PV).exec()->wait(5.0));
-    testTrue(is_tls) << "Initial connection must be over TLS";
-    testEq(reply[TEST_PV_FIELD].as<int32_t>(), 42);
+    const auto value(tryGet(cli));
+    testTrue(client.is_tls) << "Initial connection must be over TLS";
+    testEq(value, 42);
 
     serv.testInjectEntityCertBad();
 
-    testTrue(disconnected_evt.wait(5.0))
+    testTrue(client.lost.wait(5.0))
         << "Client must observe disconnect after server's local cert went BAD";
 
     bool reconnect_is_tls{true};
@@ -1851,25 +1846,19 @@ void testClientLocalCertBadTearsDownTlsConn() {
     auto cli_conf(serv.clientConfig());
     cli_conf.tls_keychain_file = CLIENT1_KEYCHAIN_FILE;
 
-    auto cli(cli_conf.build());
-
     mbox.open(initial.update(TEST_PV_FIELD, 42));
     serv.start();
 
-    bool is_tls{false};
-    epicsEvent disconnected_evt;
-    auto conn(cli.connect(TEST_PV)
-        .onConnect([&is_tls](const client::Connected& c) { is_tls = c.cred && c.cred->isTLS; })
-        .onDisconnect([&disconnected_evt]() { disconnected_evt.signal(); })
-        .exec());
+    TestPVClient client;
+    client.start(cli_conf);
 
-    auto reply(cli.get(TEST_PV).exec()->wait(5.0));
-    testTrue(is_tls) << "Initial connection must be over TLS";
-    testEq(reply[TEST_PV_FIELD].as<int32_t>(), 42);
+    const auto value(tryGet(client.cli));
+    testTrue(client.is_tls) << "Initial connection must be over TLS";
+    testEq(value, 42);
 
-    cli.testInjectEntityCertBad();
+    client.cli.testInjectEntityCertBad();
 
-    testTrue(disconnected_evt.wait(5.0))
+    testTrue(client.lost.wait(5.0))
         << "Client must observe disconnect after its own local cert went BAD";
 }
 
