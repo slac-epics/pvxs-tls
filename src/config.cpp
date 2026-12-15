@@ -761,6 +761,18 @@ void _fromDefs(Config& self, const std::map<std::string, std::string>& defs, boo
         split_addr_into(pickone.name.c_str(), self.addressList, pickone.val, nullptr, self.udp_port);
     }
 
+#ifdef PVXS_ENABLE_OPENSSL
+    // Read before EPICS_PVA_NAME_SERVERS, which gives a pvas:// entry this port as its default.
+    // Negated values are server-only; clients ignore them.
+    if (pickone({"EPICS_PVA_TLS_PORT"}) && !is_port_disable(pickone.val)) {
+        try {
+            self.tls_port = parseTo<uint64_t>(pickone.val);
+        } catch (std::exception& e) {
+            log_err_printf(serversetup, "%s invalid integer : %s", pickone.name.c_str(), e.what());
+        }
+    }
+#endif
+
     if(pickone({"EPICS_PVA_NAME_SERVERS"})) {
         split_addr_into(pickone.name.c_str(), self.nameServers, pickone.val, &self, 0);
     }
@@ -799,15 +811,6 @@ void _fromDefs(Config& self, const std::map<std::string, std::string>& defs, boo
     // EPICS_PVA_TLS_OPTIONS
     if (pickone({"EPICS_PVA_TLS_OPTIONS"})) {
         parseTLSOptions(self, pickone.val);
-    }
-
-    // EPICS_PVA_TLS_PORT (negated values are server-only; clients ignore them)
-    if (pickone({"EPICS_PVA_TLS_PORT"}) && !is_port_disable(pickone.val)) {
-        try {
-            self.tls_port = parseTo<uint64_t>(pickone.val);
-        } catch (std::exception& e) {
-            log_err_printf(serversetup, "%s invalid integer : %s", pickone.name.c_str(), e.what());
-        }
     }
 
     if (pickone({"EPICS_PVA_CERT_PV_PREFIX"})) self.setCertPvPrefix(pickone.val);

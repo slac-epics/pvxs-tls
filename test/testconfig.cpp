@@ -184,6 +184,18 @@ void testDefs()
         conf.updateDefs(defs);
         testEq(defs["EPICS_PVAS_TLS_KEYCHAIN"], "server.p12");
     }
+
+    {
+        // A pvas:// name server without a port takes EPICS_PVA_TLS_PORT, and a pva:// one the server port
+        client::Config conf;
+        client::Config::defs_t defs;
+        defs["EPICS_PVA_SERVER_PORT"] = "15075";
+        defs["EPICS_PVA_TLS_PORT"] = "25076";
+        defs["EPICS_PVA_NAME_SERVERS"] = "pvas://127.0.0.1 pva://127.0.0.2 pvas://127.0.0.3:35076";
+        conf.applyDefs(defs);
+        testEq(conf.tls_port, 25076);
+        testEq(conf.nameServers, std::vector<std::string>({"127.0.0.2:15075", "pvas://127.0.0.1:25076", "pvas://127.0.0.3:35076"}));
+    }
 #endif
 }
 
@@ -251,13 +263,10 @@ void testDNS()
 
 MAIN(testconfig)
 {
-    // The keychain password checks in testParse() are the only ones that need a build with
-    // TLS in it, and there are eight of them. Counted here rather than left at the larger
-    // number, because a plan that is never reached reads as eight failures on every build
-    // without OpenSSL - RTEMS, EPICS 3.14, and any host whose OpenSSL is older than 3.0 -
-    // rather than as tests that were never meant to run there.
+    // Ten checks need a build with TLS: the keychain password checks and the pvas:// name
+    // server port checks in testDefs().
 #ifdef PVXS_ENABLE_OPENSSL
-    testPlan(42);
+    testPlan(44);
 #else
     testPlan(34);
 #endif
