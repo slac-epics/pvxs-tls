@@ -339,6 +339,8 @@ SSLContext::SSLContext(SSLContext &o)
 }
 
 SSLContext::~SSLContext() {
+    // Waits for a status callback in flight, which uses the members destroyed after this
+    cert_monitor.reset();
     if (tls_ready_event.get()) {
         event_del(tls_ready_event.get());
     }
