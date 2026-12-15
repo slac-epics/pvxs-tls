@@ -91,10 +91,13 @@ public:
     //! Queue a request to break run()
     Server& interrupt();
 
-    /** Apply (in part) updated configuration
+    /** Apply an updated configuration
      *
-     * Currently, only updates TLS configuration.  Causes all in-progress
-     * Operations to be disconnected.
+     * Stops this Server, closing every connection, and builds it again from the
+     * new configuration with the same Sources.  Starts it again if it was running.
+     *
+     * @throws std::invalid_argument if the new configuration disables both TCP and TLS,
+     *         leaving this Server unchanged.
      *
      * @since UNRELEASED
      */

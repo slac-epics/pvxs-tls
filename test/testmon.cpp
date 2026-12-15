@@ -6,6 +6,7 @@
 #define PVXS_ENABLE_EXPERT_API
 
 #include <atomic>
+#include <cstring>
 #include <typeinfo>
 
 #include <testMain.h>
@@ -377,11 +378,51 @@ struct TestReconn : public BasicTest
     }
 };
 
+// Posts more updates than the queue holds before the subscription starts, then reads the statistics
+struct SquashSource final : server::Source {
+    const Value prototype{nt::NTScalar{TypeCode::Int32}.create()};
+    server::MonitorStat stats;
+    epicsEvent done;
+
+    void onSearch(Search& op) override {
+        for(auto& pv : op) {
+            if(strcmp(pv.name(), "squash")==0)
+                pv.claim();
+        }
+    }
+
+    void onCreate(std::unique_ptr<server::ChannelControl>&& op) override {
+        op->onSubscribe([this](std::unique_ptr<server::MonitorSetupOp>&& setup) {
+            auto ctrl(setup->connect(prototype));
+            for(int32_t i=0; i<10; i++)
+                ctrl->post(prototype.cloneEmpty().update("value", i));
+            ctrl->stats(stats);
+            done.signal();
+        });
+    }
+};
+
+void testSquashStats()
+{
+    testShow()<<__func__;
+
+    auto src(std::make_shared<SquashSource>());
+    auto serv(server::Config::isolated().build().addSource("squash", src).start());
+    auto cli(serv.clientConfig().build());
+
+    auto sub(cli.monitor("squash").record("queueSize", 4).exec());
+    testTrue(src->done.wait(5.0))<<"subscription set up";
+
+    testEq(src->stats.limitQueue, 4u);
+    testEq(src->stats.nQueue, 4u)<<"queue length";
+    testEq(src->stats.nSquash, 6u)<<"updates squashed into the last queued";
+}
+
 } // namespace
 
 MAIN(testmon)
 {
-    testPlan(43);
+    testPlan(47);
     testSetup();
     try{
         logger_config_env();
@@ -396,6 +437,7 @@ MAIN(testmon)
         TestLifeCycle().testDelta();
         TestReconn().testReconn(false);
         TestReconn().testReconn(true);
+        testSquashStats();
     }catch(std::exception& e) {
         testFail("Unhandled exception %s : %s", typeid(e).name(), e.what());
         throw;

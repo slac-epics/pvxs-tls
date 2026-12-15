@@ -254,6 +254,16 @@ struct Tester {
         testOk1(!done.wait(1.1));
     }
 
+    void discoverWait()
+    {
+        testShow()<<__func__;
+
+        auto op(cli.discover([](const client::Discovered&) {}).exec());
+        testThrows<client::Timeout>([&op]() {
+            op->wait(0.1);
+        })<<"wait() on a discover operation times out";
+    }
+
     void cancel()
     {
         testShow()<<__func__;
@@ -561,7 +571,7 @@ void testError(ErrorSource::phase_t phase)
 
 MAIN(testget)
 {
-    testPlan(74);
+    testPlan(75);
     testSetup();
     logger_config_env();
     const bool canIPv6 = pvxs::impl::evsocket::canIPv6;
@@ -575,6 +585,7 @@ MAIN(testget)
     }
     Tester().lazy();
     Tester().timeout();
+    Tester().discoverWait();
     Tester().cancel();
     Tester().asyncCancel();
     Tester().orphan();
