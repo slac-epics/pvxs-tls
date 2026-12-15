@@ -875,15 +875,18 @@ std::shared_ptr<SSLPeerStatusAndMonitor> CertStatusExData::getOrCreatePeerStatus
             Guard G(peer_status->lock);
             peer_status->subscribed = true;
         }
+        const auto status_loop = loop.internal();
         peer_status->cert_status_manager =
             certs::CertStatusManager::subscribe(client, trusted_store_ptr, status_pv, cert_id,
-                                                [weak_peer_status](const certs::PVACertificateStatus &status) {
+                                                [weak_peer_status, status_loop](const certs::PVACertificateStatus &status) {
                 log_debug_printf(watcher, "Received: %s PEER certificate status\n", status.status.s);
-                const auto peer_status_update = weak_peer_status.lock();
                 if (!status.isGood())
                     log_warn_printf(watcher, "Peer certificate not VALID: %s\n", status.status.s);
-                // Update the cached state
-                if (peer_status_update) peer_status_update->updateStatus(static_cast<const certs::CertificateStatus>(status));
+                // Not waited for, since destroying a peer status on status_loop waits for this subscription's loop
+                const auto update = static_cast<certs::CertificateStatus>(status);
+                status_loop.tryDispatch([weak_peer_status, update]() {
+                    if (const auto peer_status_update = weak_peer_status.lock()) peer_status_update->updateStatus(update);
+                });
             });
     }
     return peer_status;
