@@ -11,57 +11,56 @@ on:
           - pvxs
   push:
     branches:
-      - 'tls'
+      - 'main'
+    paths:
+      - 'configure/**'
+      - 'setup/**'
+      - 'src/**'
+      - 'tools/**'
+      - 'ioc/**'
+      - 'qsrv/**'
+      - 'test/**'
+      - 'example/**'
+      - '!example/docker/epics-base/**'
+      - 'bundle/**'
+      - 'Makefile'
+      - '.dockerignore'
+      - '.github/workflows/docker-pub-pvxs.yml'
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: docker-pub-pvxs
+  cancel-in-progress: true
 
 jobs:
-  check_docker_changes:
-    runs-on: ubuntu-22.04
-    outputs:
-      non_docker_changed: ${{ steps.filter.outputs.non_docker }}
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-        with:
-          fetch-depth: 2
-      - uses: dorny/paths-filter@4512585405083f25c027a35db413c2b3b9006d50 # v2
-        id: filter
-        with:
-          base: ${{ github.event.before }}
-          filters: |
-            non_docker:
-              - 'src/**'
-              - 'include/**'
-              - 'test/**'
-              - 'example/[!docker]/**'
-
   build-pvxs:
-    needs: [check_docker_changes]
-    if: |
-      always() && 
-      (github.event_name == 'workflow_dispatch' && 
-       github.event.inputs.build_target == 'pvxs') || 
-      (github.event_name == 'push' && 
-       needs.check_docker_changes.outputs.non_docker_changed == 'true')
+    if: github.event_name == 'push' || inputs.build_target == 'pvxs'
     runs-on: ubuntu-22.04
-    outputs:
-      status: ${{ job.status }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
         with:
-          ref: tls
+          ref: main
+          fetch-depth: 0
           submodules: recursive
+      - name: Describe the commit
+        id: vcs
+        run: echo "version=$(git describe --tags --dirty --always)" >> "$GITHUB_OUTPUT"
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
-      - name: Login to Docker Hub
-        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Log in to the GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Build and push pvxs
-        uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25 # v5
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: example/docker/pvxs/Dockerfile
@@ -71,4 +70,5 @@ jobs:
           build-args: |
             DOCKER_REGISTRY=ghcr.io
             DOCKER_USERNAME=slac-epics
+            VCS_VERSION=${{ steps.vcs.outputs.version }}
           tags: ghcr.io/slac-epics/pvxs:latest
